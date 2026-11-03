@@ -27,6 +27,7 @@ export default function SiteFooter() {
             <li><Link to="/teachers" className="hover:text-gold" title="اساتید و کارکنان آموزشگاه گویا">اساتید و کارکنان</Link></li>
             <li><Link to="/shop" className="hover:text-gold" title="فروشگاه کتاب زبان انگلیسی">فروشگاه کتاب</Link></li>
             <li><Link to="/register" className="hover:text-gold" title="ثبت‌نام در کلاس‌های زبان">ثبت‌نام آنلاین</Link></li>
+            <li><Link to="/portal" className="hover:text-gold" title="استعلام وضعیت ثبت‌نام زبان‌آموز">ورود زبان آموز</Link></li>
             <li><Link to="/about" className="hover:text-gold" title="درباره آموزشگاه گویا">درباره ما</Link></li>
             <li><Link to="/contact" className="hover:text-gold" title="تماس با آموزشگاه گویا در گناباد">تماس با ما</Link></li>
           </ul>

@@ -23,6 +23,7 @@ import { registerAnnouncementsRoutes } from "./routes/announcements.js";
 import { registerOrdersRoutes } from "./routes/orders.js";
 import { registerDiscountsRoutes } from "./routes/discounts.js";
 import { registerZarinpalRoutes } from "./routes/zarinpal.js";
+import { registerPortalRoutes } from "./routes/portal.js";
 import { startNotifyWorker } from "./notify/worker.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -70,6 +71,7 @@ await app.register(registerAnnouncementsRoutes, { prefix: "/api" });
 await app.register(registerOrdersRoutes, { prefix: "/api" });
 await app.register(registerDiscountsRoutes, { prefix: "/api" });
 await app.register(registerZarinpalRoutes, { prefix: "/api" });
+await app.register(registerPortalRoutes, { prefix: "/api" });
 
 // Kick off the background notification dispatcher.
 startNotifyWorker(app.log);
