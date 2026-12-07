@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Search, CheckCircle2, Clock, AlertCircle, CircleDollarSign, Users } from "lucide-react";
+import { Search, CheckCircle2, Clock, AlertCircle, CircleDollarSign, Users, ArrowLeftCircle } from "lucide-react";
 import { normalizeDigits } from "@/lib/sanitize";
 
 type Match = {
@@ -11,6 +11,7 @@ type Match = {
   tuitionToman?: number;
   remainingToman?: number;
   paymentStatus: "paid" | "partial" | "pending";
+  nextAction?: string;
 };
 
 type Status = { matches: Match[]; count?: number };
@@ -116,6 +117,12 @@ export default function Portal() {
               <span className="chip-gold inline-flex items-center gap-1"><Clock className="h-4 w-4" /> در انتظار پرداخت</span>
             )}
           </div>
+          {m.nextAction && (
+            <div className="flex gap-2 rounded-xl border border-gold/40 bg-gold/10 p-4 text-sm font-bold text-primary leading-6">
+              <ArrowLeftCircle className="h-5 w-5 shrink-0 text-gold mt-0.5" />
+              <span>{m.nextAction}</span>
+            </div>
+          )}
         </div>
       ))}
     </section>

@@ -52,7 +52,23 @@ type Match = {
   tuitionToman?: number;
   remainingToman?: number;
   paymentStatus: "paid" | "partial" | "pending";
+  nextAction: string;
 };
+
+// The portal exists so students know WHAT TO DO next. Derive an explicit
+// instruction from the payment state (Farsi, student-facing).
+function nextAction(m: { paymentStatus: string; remainingToman?: number; source: string }): string {
+  if (m.paymentStatus === "paid") {
+    return "ثبت‌نام شما کامل است. برای ثبت‌نام ترم بعد به دفتر آموزشگاه مراجعه کنید یا از سایت ثبت‌نام کنید.";
+  }
+  if (m.paymentStatus === "partial" && typeof m.remainingToman === "number" && m.remainingToman > 0) {
+    return `برای تکمیل ثبت‌نام ترم جاری و حفظ جایگاه شما در کلاس، مبلغ ${m.remainingToman.toLocaleString("fa-IR")} تومان باقیمانده را تسویه کنید.`;
+  }
+  if (m.source === "registration") {
+    return "ثبت‌نام شما نهایی نشده است. هزینهٔ ثبت‌نام را پرداخت کنید یا با آموزشگاه تماس بگیرید.";
+  }
+  return "برای ثبت‌نام ترم بعد، شهریه را پرداخت کنید یا با دفتر آموزشگاه هماهنگ کنید.";
+}
 
 export async function registerPortalRoutes(app: FastifyInstance) {
   app.get("/public/student-status", async (req, reply) => {
@@ -84,8 +100,8 @@ export async function registerPortalRoutes(app: FastifyInstance) {
       const key = `roster:${t.ticeId}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      matches.push({
-        source: "roster",
+      const rm = {
+        source: "roster" as const,
         fullName: t.fullName,
         semesterTitle: `ترم ${t.term}`,
         classCode: t.classCode,
@@ -93,7 +109,8 @@ export async function registerPortalRoutes(app: FastifyInstance) {
         tuitionToman: t.tuitionToman,
         remainingToman: t.remainingToman,
         paymentStatus: rosterStatus(t),
-      });
+      };
+      matches.push({ ...rm, nextAction: nextAction(rm) });
     }
 
     // ---- 2. Web registrations (nationalId and/or phone) ----
@@ -125,13 +142,14 @@ export async function registerPortalRoutes(app: FastifyInstance) {
           });
           if (s) { semesterTitle = s.titleFa; classCode = s.classCode; }
         }
-        matches.push({
-          source: "registration",
+        const rm = {
+          source: "registration" as const,
           fullName: r.fullName,
           semesterTitle,
           classCode,
-          paymentStatus: r.paidToman > 0 || r.paidAt ? "paid" : "pending",
-        });
+          paymentStatus: (r.paidToman > 0 || r.paidAt ? "paid" : "pending") as "paid" | "pending",
+        };
+        matches.push({ ...rm, nextAction: nextAction(rm) });
       }
     }
 
