@@ -1,11 +1,14 @@
 import type { FastifyInstance } from "fastify";
 import { prisma } from "../lib/prisma.js";
 
-// Public student status lookup: nationalId + phone must both match.
-// Returns only fullName, semester title, classCode and payment status.
+// Public student status lookup — FINDABILITY FIRST.
+// Students often don't know exactly what they registered with, so every
+// signal is a fallback: phone alone, student code alone, nationalId alone.
+// A phone shared by siblings returns ALL matching students as a list and
+// the UI lets the student pick their own name.
 
 const WINDOW_MS = 60_000;
-const MAX_REQ = 10;
+const MAX_REQ = 30; // generous: roster lookups are cheap and students retry
 const hits = new Map<string, number[]>();
 
 function rateLimited(ip: string): boolean {
@@ -28,6 +31,29 @@ function digitsOnly(val: unknown): string {
     .slice(0, 20);
 }
 
+// Match a phone flexibly: compare the last 10 digits so numbers stored
+// without the leading 0 (or with +98) still match the entered mobile.
+function phoneMatches(phone: string, phones: string[]): boolean {
+  if (!phone) return false;
+  const tail = phone.slice(-10);
+  return phones.some((p) => digitsOnly(p).slice(-10) === tail);
+}
+
+function rosterStatus(t: { tuitionToman: number; remainingToman: number }): "paid" | "partial" | "pending" {
+  return t.remainingToman <= 0 ? "paid" : t.remainingToman < t.tuitionToman ? "partial" : "pending";
+}
+
+type Match = {
+  source: "roster" | "registration";
+  fullName: string;
+  semesterTitle: string;
+  classCode: string;
+  term?: string;
+  tuitionToman?: number;
+  remainingToman?: number;
+  paymentStatus: "paid" | "partial" | "pending";
+};
+
 export async function registerPortalRoutes(app: FastifyInstance) {
   app.get("/public/student-status", async (req, reply) => {
     const ip = (req.headers["x-real-ip"] as string) || req.ip || "unknown";
@@ -36,31 +62,82 @@ export async function registerPortalRoutes(app: FastifyInstance) {
     }
     const q = req.query as Record<string, unknown>;
     const nationalId = digitsOnly(q.nationalId);
+    const studentCode = digitsOnly(q.studentCode);
     const phone = digitsOnly(q.phone);
-    if (!nationalId || !phone) {
-      return reply.code(400).send({ error: "invalid_input", message: "کد ملی و شماره موبایل هر دو الزامی هستند." });
-    }
-    const reg = await prisma.registration.findFirst({
-      where: { nationalId, phone },
-      orderBy: { createdAt: "desc" },
-      select: { fullName: true, semesterId: true, termInterest: true, paidToman: true, paidAt: true },
-    });
-    if (!reg) return reply.code(404).send({ error: "not_found" });
 
-    let semesterTitle = reg.termInterest || "";
-    let classCode = "";
-    if (reg.semesterId) {
-      const s = await prisma.semester.findUnique({
-        where: { id: reg.semesterId },
-        select: { titleFa: true, classCode: true },
-      });
-      if (s) { semesterTitle = s.titleFa; classCode = s.classCode; }
+    if (!phone && !nationalId && !studentCode) {
+      return reply.code(400).send({ error: "invalid_input", message: "حداقل یکی از موارد کد ملی، کد دانش‌آموزی یا شماره موبایل الزامی است." });
     }
-    return {
-      fullName: reg.fullName,
-      semesterTitle,
-      classCode,
-      paymentStatus: reg.paidToman > 0 || reg.paidAt ? "paid" : "pending",
-    };
+
+    const matches: Match[] = [];
+    const seen = new Set<string>();
+
+    // ---- 1. Term roster (Tice import, term 05-4) ----
+    const roster = await prisma.termStudent.findMany({
+      where: { term: "05-4" },
+      select: { ticeId: true, fullName: true, term: true, classCode: true, tuitionToman: true, remainingToman: true, phones: true },
+    });
+    for (const t of roster) {
+      const byCode = studentCode ? t.ticeId === studentCode : false;
+      const byPhone = phoneMatches(phone, t.phones);
+      if (!byCode && !byPhone) continue;
+      const key = `roster:${t.ticeId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      matches.push({
+        source: "roster",
+        fullName: t.fullName,
+        semesterTitle: `ترم ${t.term}`,
+        classCode: t.classCode,
+        term: t.term,
+        tuitionToman: t.tuitionToman,
+        remainingToman: t.remainingToman,
+        paymentStatus: rosterStatus(t),
+      });
+    }
+
+    // ---- 2. Web registrations (nationalId and/or phone) ----
+    if (nationalId || phone) {
+      const regs = await prisma.registration.findMany({
+        where: {
+          OR: [
+            ...(nationalId ? [{ nationalId }] : []),
+            ...(phone ? [{ phone }] : []),
+          ],
+        },
+        orderBy: { createdAt: "desc" },
+        take: 20,
+        select: { id: true, nationalId: true, phone: true, fullName: true, semesterId: true, termInterest: true, paidToman: true, paidAt: true },
+      });
+      for (const r of regs) {
+        const byId = nationalId ? r.nationalId === nationalId : false;
+        const byPhone = phone ? digitsOnly(r.phone).slice(-10) === phone.slice(-10) : false;
+        if (!byId && !byPhone) continue;
+        const key = `reg:${r.id}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        let semesterTitle = r.termInterest || "";
+        let classCode = "";
+        if (r.semesterId) {
+          const s = await prisma.semester.findUnique({
+            where: { id: r.semesterId },
+            select: { titleFa: true, classCode: true },
+          });
+          if (s) { semesterTitle = s.titleFa; classCode = s.classCode; }
+        }
+        matches.push({
+          source: "registration",
+          fullName: r.fullName,
+          semesterTitle,
+          classCode,
+          paymentStatus: r.paidToman > 0 || r.paidAt ? "paid" : "pending",
+        });
+      }
+    }
+
+    if (matches.length === 0) return reply.code(404).send({ error: "not_found" });
+    // Backwards-compatible shape when there is exactly one match.
+    if (matches.length === 1) return { matches, ...matches[0] };
+    return { matches, count: matches.length };
   });
 }

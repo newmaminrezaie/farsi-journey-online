@@ -213,3 +213,24 @@ model PaymentSession {
 
   @@index([kind, targetId])
 }
+
+// -------------------- Term roster (imported from Tice school software) --------------------
+// Read-only import; students look these up via the public portal with their
+// Tice student code + mobile. No relation to web Registration records.
+
+model TermStudent {
+  id             String   @id @default(cuid())
+  term           String   // e.g. "05-4"
+  ticeId         String   // Tice internal student code
+  fullName       String
+  classCode      String
+  gender         String   @default("")
+  tuitionToman   Int      @default(0)
+  remainingToman Int      @default(0)
+  discountToman  Int      @default(0)
+  phones         String[] @default([])
+  enrollmentDate String   @default("") // Jalali, e.g. "1405/8/10"
+  createdAt      DateTime @default(now())
+
+  @@unique([term, ticeId])
+}
