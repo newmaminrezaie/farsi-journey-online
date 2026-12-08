@@ -2,6 +2,7 @@ import { Link, NavLink, useLocation } from "react-router-dom";
 import { useEffect, useState } from "react";
 import { Menu, X, ShoppingBag, Phone, ArrowUpRight, LogIn } from "lucide-react";
 import BrandMark from "@/components/BrandMark";
+import { Button } from "@/components/ui/button";
 import { cartApi } from "@/lib/api";
 
 type NavItem = { label: string; to: string } | { label: string; href: string };
@@ -47,12 +48,12 @@ export default function SiteHeader() {
           </Link>
 
           <div className="flex items-center gap-2">
-            <Link to="/portal"
-              className="lg:hidden inline-flex items-center gap-1.5 rounded-full bg-gold px-3 py-2 text-[11px] font-bold text-gold-foreground whitespace-nowrap hover:brightness-105 transition-shadow shadow-gold">
-              <LogIn className="h-3.5 w-3.5" />
-              <span className="hidden min-[372px]:inline">ورود زبان آموز</span>
-              <span className="min-[372px]:hidden">ورود</span>
-            </Link>
+            <Button asChild className="hidden lg:inline-flex h-11 gap-3 rounded-lg border border-primary/15 bg-gold px-6 text-base font-black text-gold-foreground shadow-gold hover:bg-gold/90 focus-visible:ring-primary">
+              <Link to="/portal">
+                <LogIn aria-hidden="true" />
+                ورود زبان آموز
+              </Link>
+            </Button>
             <a href="tel:+985157223772" dir="ltr" className="hidden lg:inline-flex items-center gap-2 text-sm font-bold text-primary hover:text-gold transition-colors">
               <Phone className="h-4 w-4" /> 051-57223772
             </a>
@@ -69,13 +70,21 @@ export default function SiteHeader() {
             </button>
           </div>
         </div>
+        <div className="container pb-3 lg:hidden">
+          <Button asChild className="h-12 w-full gap-3 rounded-lg border border-primary/15 bg-gold text-base font-black text-gold-foreground shadow-gold hover:bg-gold/90 focus-visible:ring-primary">
+            <Link to="/portal">
+              <LogIn aria-hidden="true" />
+              ورود زبان آموز
+            </Link>
+          </Button>
+        </div>
       </div>
 
       {/* ——— ردیف دو: نوار ناوبری ——— */}
       <div className="hidden lg:block bg-primary border-b border-gold/30">
         <nav aria-label="ناوبری اصلی" className="container flex items-stretch justify-between h-12">
           <ul className="flex items-stretch">
-            {pages.map(p => (
+            {pages.filter(p => p.to !== "/portal").map(p => (
               <li key={p.to} className="flex">
                 <NavLink to={p.to} end={p.to === "/"}
                   className={({ isActive }) =>
@@ -115,8 +124,9 @@ export default function SiteHeader() {
               ) : (
                 <NavLink key={n.to} to={n.to} end={n.to === "/"}
                   className={({ isActive }) =>
-                    `px-4 py-3 rounded-lg font-bold ${isActive ? "bg-primary text-primary-foreground" : "text-primary"}`
+                    `flex items-center gap-2 px-4 py-3 rounded-lg font-bold ${n.to === "/portal" ? "bg-gold text-gold-foreground" : isActive ? "bg-primary text-primary-foreground" : "text-primary"}`
                   }>
+                  {n.to === "/portal" && <LogIn className="h-4 w-4" aria-hidden="true" />}
                   {n.label}
                 </NavLink>
               )
