@@ -1,14 +1,15 @@
 import type { FastifyInstance } from "fastify";
 import { prisma } from "../lib/prisma.js";
 
-// Public student status lookup — FINDABILITY FIRST.
-// Students often don't know exactly what they registered with, so every
-// signal is a fallback: phone alone, student code alone, nationalId alone.
-// A phone shared by siblings returns ALL matching students as a list and
-// the UI lets the student pick their own name.
+// Public status checker for students who registered via the site.
+// FINDABILITY FIRST: phone alone is enough (siblings sharing a phone
+// return every matching registration as a list, UI lets the student pick).
+// Read-only over existing data; schedule/teacher fields may be empty until
+// the admin fills them in — the API reports them as null and the UI shows
+// "هنوز اعلام نشده" instead of failing.
 
 const WINDOW_MS = 60_000;
-const MAX_REQ = 30; // generous: roster lookups are cheap and students retry
+const MAX_REQ = 30;
 const hits = new Map<string, number[]>();
 
 function rateLimited(ip: string): boolean {
@@ -31,43 +32,31 @@ function digitsOnly(val: unknown): string {
     .slice(0, 20);
 }
 
-// Match a phone flexibly: compare the last 10 digits so numbers stored
-// without the leading 0 (or with +98) still match the entered mobile.
-function phoneMatches(phone: string, phones: string[]): boolean {
-  if (!phone) return false;
-  const tail = phone.slice(-10);
-  return phones.some((p) => digitsOnly(p).slice(-10) === tail);
-}
-
-function rosterStatus(t: { tuitionToman: number; remainingToman: number }): "paid" | "partial" | "pending" {
-  return t.remainingToman <= 0 ? "paid" : t.remainingToman < t.tuitionToman ? "partial" : "pending";
-}
-
 type Match = {
-  source: "roster" | "registration";
+  source: "registration";
   fullName: string;
+  status: "new" | "enrolled" | "paid";
   semesterTitle: string;
   classCode: string;
-  term?: string;
-  tuitionToman?: number;
-  remainingToman?: number;
+  level: string;
+  schedule: string | null; // human-readable days + time, or null if not set yet
+  teacher: string | null;
+  tuitionToman: number;
+  paidToman: number;
+  remainingToman: number;
   paymentStatus: "paid" | "partial" | "pending";
   nextAction: string;
 };
 
-// The portal exists so students know WHAT TO DO next. Derive an explicit
-// instruction from the payment state (Farsi, student-facing).
-function nextAction(m: { paymentStatus: string; remainingToman?: number; source: string }): string {
-  if (m.paymentStatus === "paid") {
-    return "ثبت‌نام شما کامل است. برای ثبت‌نام ترم بعد به دفتر آموزشگاه مراجعه کنید یا از سایت ثبت‌نام کنید.";
+function nextAction(m: { paymentStatus: string; remainingToman: number; schedule: string | null; teacher: string | null; status: string }): string {
+  if (m.paymentStatus !== "paid") {
+    return `برای نهایی‌شدن ثبت‌نام و حفظ جایگاه شما، مبلغ ${m.remainingToman.toLocaleString("fa-IR")} تومان باقیمانده را تسویه کنید.`;
   }
-  if (m.paymentStatus === "partial" && typeof m.remainingToman === "number" && m.remainingToman > 0) {
-    return `برای تکمیل ثبت‌نام ترم جاری و حفظ جایگاه شما در کلاس، مبلغ ${m.remainingToman.toLocaleString("fa-IR")} تومان باقیمانده را تسویه کنید.`;
+  if (m.schedule) {
+    const teacher = m.teacher ? ` با مربی ${m.teacher}` : "";
+    return `ثبت‌نام شما کامل است. کلاس شما ${m.schedule}${teacher} است.`;
   }
-  if (m.source === "registration") {
-    return "ثبت‌نام شما نهایی نشده است. هزینهٔ ثبت‌نام را پرداخت کنید یا با آموزشگاه تماس بگیرید.";
-  }
-  return "برای ثبت‌نام ترم بعد، شهریه را پرداخت کنید یا با دفتر آموزشگاه هماهنگ کنید.";
+  return "ثبت‌نام شما کامل است. جزئیات کلاس (روز، ساعت و مربی) به‌زودی اعلام می‌شود.";
 }
 
 export async function registerPortalRoutes(app: FastifyInstance) {
@@ -78,83 +67,105 @@ export async function registerPortalRoutes(app: FastifyInstance) {
     }
     const q = req.query as Record<string, unknown>;
     const nationalId = digitsOnly(q.nationalId);
-    const studentCode = digitsOnly(q.studentCode);
     const phone = digitsOnly(q.phone);
 
-    if (!phone && !nationalId && !studentCode) {
-      return reply.code(400).send({ error: "invalid_input", message: "حداقل یکی از موارد کد ملی، کد دانش‌آموزی یا شماره موبایل الزامی است." });
+    if (!phone && !nationalId) {
+      return reply.code(400).send({ error: "invalid_input", message: "حداقل یکی از موارد کد ملی یا شماره موبایل الزامی است." });
     }
+
+    const regs = await prisma.registration.findMany({
+      where: {
+        OR: [
+          ...(nationalId ? [{ nationalId }] : []),
+          ...(phone ? [{ phone }] : []),
+        ],
+      },
+      orderBy: { createdAt: "desc" },
+      take: 20,
+      select: {
+        id: true, nationalId: true, phone: true, fullName: true,
+        semesterId: true, termInterest: true, levelInterest: true,
+        status: true, paidToman: true, paidAt: true, selectedTeacherId: true,
+      },
+    });
+
+    // join semesters + teachers once
+    const semesterIds = [...new Set(regs.map((r) => r.semesterId).filter(Boolean))] as string[];
+    const semesters = semesterIds.length
+      ? await prisma.semester.findMany({
+          where: { id: { in: semesterIds } },
+          select: { id: true, titleFa: true, classCode: true, priceToman: true, startTime: true, days: true, scheduleFa: true, teacherIds: true },
+        })
+      : [];
+    const semMap = new Map(semesters.map((s) => [s.id, s]));
+
+    const teacherIds = [...new Set([
+      ...regs.map((r) => r.selectedTeacherId).filter(Boolean),
+      ...semesters.flatMap((s) => s.teacherIds || []).filter(Boolean),
+    ])];
+    const teachers = teacherIds.length
+      ? await prisma.teacher.findMany({ where: { id: { in: teacherIds } }, select: { id: true, nameFa: true } })
+      : [];
+    const teacherMap = new Map(teachers.map((t) => [t.id, t.nameFa]));
 
     const matches: Match[] = [];
     const seen = new Set<string>();
+    for (const r of regs) {
+      const byId = nationalId ? r.nationalId === nationalId : false;
+      const byPhone = phone ? digitsOnly(r.phone).slice(-10) === phone.slice(-10) : false;
+      if (!byId && !byPhone) continue;
+      if (seen.has(r.id)) continue;
+      seen.add(r.id);
 
-    // ---- 1. Term roster (Tice import, term 05-4) ----
-    const roster = await prisma.termStudent.findMany({
-      where: { term: "05-4" },
-      select: { ticeId: true, fullName: true, term: true, classCode: true, tuitionToman: true, remainingToman: true, phones: true },
-    });
-    for (const t of roster) {
-      const byCode = studentCode ? t.ticeId === studentCode : false;
-      const byPhone = phoneMatches(phone, t.phones);
-      if (!byCode && !byPhone) continue;
-      const key = `roster:${t.ticeId}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const rm = {
-        source: "roster" as const,
-        fullName: t.fullName,
-        semesterTitle: `ترم ${t.term}`,
-        classCode: t.classCode,
-        term: t.term,
-        tuitionToman: t.tuitionToman,
-        remainingToman: t.remainingToman,
-        paymentStatus: rosterStatus(t),
-      };
-      matches.push({ ...rm, nextAction: nextAction(rm) });
-    }
+      const sem = r.semesterId ? semMap.get(r.semesterId) : undefined;
+      const tuition = sem?.priceToman ?? 0;
+      const paid = r.paidToman ?? 0;
+      const remaining = Math.max(0, tuition - paid);
+      const paymentStatus: "paid" | "partial" | "pending" =
+        paid > 0 || r.paidAt ? (remaining > 0 && tuition > 0 ? "partial" : "paid") : "pending";
 
-    // ---- 2. Web registrations (nationalId and/or phone) ----
-    if (nationalId || phone) {
-      const regs = await prisma.registration.findMany({
-        where: {
-          OR: [
-            ...(nationalId ? [{ nationalId }] : []),
-            ...(phone ? [{ phone }] : []),
-          ],
-        },
-        orderBy: { createdAt: "desc" },
-        take: 20,
-        select: { id: true, nationalId: true, phone: true, fullName: true, semesterId: true, termInterest: true, paidToman: true, paidAt: true },
-      });
-      for (const r of regs) {
-        const byId = nationalId ? r.nationalId === nationalId : false;
-        const byPhone = phone ? digitsOnly(r.phone).slice(-10) === phone.slice(-10) : false;
-        if (!byId && !byPhone) continue;
-        const key = `reg:${r.id}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        let semesterTitle = r.termInterest || "";
-        let classCode = "";
-        if (r.semesterId) {
-          const s = await prisma.semester.findUnique({
-            where: { id: r.semesterId },
-            select: { titleFa: true, classCode: true },
-          });
-          if (s) { semesterTitle = s.titleFa; classCode = s.classCode; }
-        }
-        const rm = {
-          source: "registration" as const,
-          fullName: r.fullName,
-          semesterTitle,
-          classCode,
-          paymentStatus: (r.paidToman > 0 || r.paidAt ? "paid" : "pending") as "paid" | "pending",
-        };
-        matches.push({ ...rm, nextAction: nextAction(rm) });
+      // schedule human-readable
+      const days = (sem?.days || []).filter(Boolean);
+      const time = (sem?.startTime || "").trim();
+      const schedText = (sem?.scheduleFa || "").trim();
+      let schedule: string | null = null;
+      if (days.length || time || schedText) {
+        const parts = [];
+        if (days.length) parts.push(days.join(" و "));
+        if (time) parts.push(`ساعت ${time}`);
+        if (schedText) parts.push(schedText);
+        schedule = parts.join("، ");
       }
+
+      // teacher: selectedTeacherId first, else first of semester.teacherIds
+      let teacher: string | null = null;
+      if (r.selectedTeacherId && teacherMap.get(r.selectedTeacherId)) teacher = teacherMap.get(r.selectedTeacherId)!;
+      else {
+        const tid = (sem?.teacherIds || []).find((x) => teacherMap.get(x));
+        if (tid) teacher = teacherMap.get(tid)!;
+      }
+
+      const enrollmentStatus: "new" | "enrolled" | "paid" =
+        r.status === "enrolled" ? "enrolled" : paymentStatus === "paid" ? "paid" : "new";
+
+      const rm: Omit<Match, "nextAction"> = {
+        source: "registration",
+        fullName: r.fullName,
+        status: enrollmentStatus,
+        semesterTitle: sem?.titleFa || r.termInterest || "—",
+        classCode: sem?.classCode || "",
+        level: r.levelInterest || "",
+        schedule,
+        teacher,
+        tuitionToman: tuition,
+        paidToman: paid,
+        remainingToman: remaining,
+        paymentStatus,
+      };
+      matches.push({ ...rm, nextAction: nextAction({ paymentStatus, remainingToman: remaining, schedule, teacher, status: enrollmentStatus }) });
     }
 
-    if (matches.length === 0) return reply.code(404).send({ error: "not_found" });
-    // Backwards-compatible shape when there is exactly one match.
+    if (matches.length === 0) return reply.code(404).send({ error: "not_found", message: "رکوردی با این مشخصات یافت نشد." });
     if (matches.length === 1) return { matches, ...matches[0] };
     return { matches, count: matches.length };
   });
